@@ -38,6 +38,11 @@ import java.io.File;
  *      visible and tappable; tapping the bar closes the page).
  *      No activity switch: Skylight stays foreground.
  * Slots 3-4 are blank for now, ready for family buttons.
+ *
+ * Renders (ntfy pushes — photos, recipes, notifications) use
+ * the same overlay pattern, chromeless: no title/Close bar,
+ * Hatch is the way back, and Skylight stays foreground so its
+ * native menu bar keeps drawing in the bottom strip.
  */
 public class OverlayService extends Service {
 
@@ -47,6 +52,7 @@ public class OverlayService extends Service {
     private WindowManager windowManager;
     private MenuBarView menuBarView;
     private PageOverlayView pageView;
+    private PageOverlayView renderView;
     private NtfyListener ntfyListener;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -71,6 +77,7 @@ public class OverlayService extends Service {
             @Override
             public void run() {
                 if (pageView == null) return;
+                hideRender();
                 pageView.setTitle(title);
                 pageView.loadUrl(url);
                 pageView.setVisibility(android.view.View.VISIBLE);
@@ -94,6 +101,83 @@ public class OverlayService extends Service {
             }
         };
         runOnMain(work);
+    }
+
+    /**
+     * Show an ntfy render (photo, recipe, notification) as a
+     * chromeless overlay: no title/Close bar, the content fills
+     * the top 95.78%, and Hatch on the menu bar is the way back.
+     * Skylight stays the foreground activity, so its native menu
+     * bar keeps drawing in the bottom strip — behind a
+     * RendererActivity it went blank (seen 2026-11-26), because
+     * Android stops the app underneath an activity on top.
+     * Exactly one of html / url / filePath is set.
+     */
+    private void showRender(final String html, final String url, final String filePath) {
+        Runnable work = new Runnable() {
+            @Override
+            public void run() {
+                if (renderView == null) return;
+                hidePage();
+                if (html != null) {
+                    renderView.loadHtml(html);
+                } else if (url != null) {
+                    renderView.loadUrl(url);
+                } else if (filePath != null) {
+                    renderView.loadFile(filePath);
+                }
+                renderView.setVisibility(android.view.View.VISIBLE);
+            }
+        };
+        runOnMain(work);
+    }
+
+    private void hideRender() {
+        Runnable work = new Runnable() {
+            @Override
+            public void run() {
+                if (renderView == null) return;
+                renderView.setVisibility(android.view.View.GONE);
+            }
+        };
+        runOnMain(work);
+    }
+
+    /** Pre-add the chromeless render window, hidden, like the page window. */
+    private void ensureRenderView() {
+        if (renderView != null) return;
+        DisplayMetrics metrics = new DisplayMetrics();
+        windowManager.getDefaultDisplay().getRealMetrics(metrics);
+        int barHeight = metrics.heightPixels - (int) (metrics.heightPixels * MenuBarView.BAR_TOP);
+
+        PageOverlayView view = new PageOverlayView(this, "", null,
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        hideRender();
+                    }
+                }, false);
+        view.setBarHeight(barHeight);
+        view.setVisibility(android.view.View.GONE);
+
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        : WindowManager.LayoutParams.TYPE_PHONE,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.x = 0;
+        params.y = 0;
+
+        try {
+            windowManager.addView(view, params);
+            renderView = view;
+        } catch (Exception ignored) {
+            renderView = null;
+        }
     }
 
     /** Run now if already on the main thread, else post there. */
@@ -156,43 +240,22 @@ public class OverlayService extends Service {
         ntfyListener = new NtfyListener(this, server, topic, token, new NtfyListener.Callback() {
             @Override
             public void onRenderHtml(String title, String html) {
-                hidePage();
-                Intent i = new Intent(OverlayService.this, RendererActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                i.putExtra(RendererActivity.EXTRA_TITLE, title);
-                i.putExtra(RendererActivity.EXTRA_HTML, html);
-                startActivity(i);
+                showRender(html, null, null);
             }
 
             @Override
             public void onRenderUrl(String title, String url) {
-                hidePage();
-                Intent i = new Intent(OverlayService.this, RendererActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                i.putExtra(RendererActivity.EXTRA_TITLE, title);
-                i.putExtra(RendererActivity.EXTRA_URL, url);
-                startActivity(i);
+                showRender(null, url, null);
             }
 
             @Override
             public void onRenderFile(String title, File file) {
-                hidePage();
-                Intent i = new Intent(OverlayService.this, RendererActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                i.putExtra(RendererActivity.EXTRA_TITLE, title);
-                i.putExtra(RendererActivity.EXTRA_FILE, file.getAbsolutePath());
-                startActivity(i);
+                showRender(null, null, file.getAbsolutePath());
             }
 
             @Override
             public void onNotification(String level, String title, String message) {
-                hidePage();
-                Intent i = new Intent(OverlayService.this, RendererActivity.class);
-                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                i.putExtra(RendererActivity.EXTRA_TITLE, title);
-                i.putExtra(RendererActivity.EXTRA_HTML,
-                        RendererActivity.notificationHtml(level, title, message));
-                startActivity(i);
+                showRender(RendererActivity.notificationHtml(level, title, message), null, null);
             }
         });
         ntfyListener.start();
@@ -203,10 +266,11 @@ public class OverlayService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         startForeground(NOTIFICATION_ID, buildNotification());
         startNtfyListener();
-        // Page window first, so the menu bar added after it
-        // sits on top of it. See showPage() for why it is
-        // pre-added instead of added on every BanKin tap.
+        // Page and render windows first, so the menu bar added
+        // after them sits on top of both. See showPage() for why
+        // they are pre-added instead of added on every tap.
         ensurePageView();
+        ensureRenderView();
 
         if (menuBarView == null) {
             DisplayMetrics metrics = new DisplayMetrics();
@@ -238,6 +302,7 @@ public class OverlayService extends Service {
                         @Override
                         public void run() {
                             hidePage();
+                            hideRender();
                             Intent home = new Intent(Intent.ACTION_MAIN);
                             home.addCategory(Intent.CATEGORY_HOME);
                             home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -307,6 +372,14 @@ public class OverlayService extends Service {
             }
             pageView.destroyWebView();
             pageView = null;
+        }
+        if (renderView != null && windowManager != null) {
+            try {
+                windowManager.removeView(renderView);
+            } catch (Exception ignored) {
+            }
+            renderView.destroyWebView();
+            renderView = null;
         }
         if (ntfyListener != null) {
             ntfyListener.stop();

@@ -23,16 +23,20 @@ import android.widget.TextView;
 /**
  * Artifact renderer, in two modes.
  *
- * FULLSCREEN (default): covers the whole screen. Used for pushed
- * content — recipes, notifications — where the page is an
- * interruption and Close is the way back. The content still
- * reserves the bottom menu-bar strip (4.22% of screen height,
- * white): the menu-bar overlay (Hatch / BanKin) draws on top
- * of this activity, and without the reserved strip the WebView
- * content runs under its icons — seen 2026-11-19 on the
- * Hibachi recipe, where Hatch / BanKin sat on top of step 4's
- * text. So the WebView ends at the bar top, and the strip
- * below it is the overlay's space.
+ * FULLSCREEN (default): covers the whole screen. Retained as a
+ * fallback and for MainActivity's recipe test button — ntfy
+ * pushes now render as a chromeless overlay instead (see
+ * OverlayService / PageOverlayView withChrome=false), because
+ * behind an activity Skylight stops and its native menu bar
+ * goes blank (seen 2026-11-26); the overlay keeps Skylight
+ * foreground and the bar drawing. The content still reserves
+ * the bottom menu-bar strip (4.22% of screen height, white):
+ * the menu-bar overlay (Hatch / BanKin) draws on top of this
+ * activity, and without the reserved strip the WebView content
+ * runs under its icons — seen 2026-11-19 on the Hibachi recipe,
+ * where Hatch / BanKin sat on top of step 4's text. So the
+ * WebView ends at the bar top, and the strip below it is the
+ * overlay's space.
  *
  * PAGE (EXTRA_PAGE = true): covers everything *except* the menu
  * bar. Retained as a fallback only — tabs now use
@@ -88,7 +92,7 @@ public class RendererActivity extends Activity {
                 + "<span class=\"badge\">" + badge + "</span>"
                 + "<h1>" + NtfyListener.escapeHtml(title) + "</h1>"
                 + "<p>" + NtfyListener.escapeHtml(message).replace("\n", "<br>") + "</p>"
-                + "<p>Close this with the Close button above.</p>"
+                + "<p>Tap Hatch on the menu bar to return.</p>"
                 + "</body></html>";
     }
 

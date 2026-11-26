@@ -30,7 +30,9 @@ import android.widget.TextView;
  *
  * Layout, top to bottom:
  * - chrome: title + Close button (opaque white, like the
- *   renderer's chrome), height wrap-content
+ *   renderer's chrome), height wrap-content — omitted in
+ *   chromeless mode (withChrome=false), where the WebView
+ *   alone fills the page area and Hatch is the way back.
  * - WebView: fills the rest of the top 95.78% of the screen
  * - bottom strip: transparent, exactly the menu-bar height.
  *   A touch there hides this page. It returns false, in the
@@ -43,6 +45,13 @@ import android.widget.TextView;
  * after it — see OverlayService), so Hatch / BanKin stay
  * tappable while a page is open. Taps on Hatch / BanKin hit
  * that window first and never reach this view's bottom strip.
+ *
+ * Chromeless mode (withChrome=false) is the ntfy render path:
+ * pushed photos, recipes and notifications render here instead
+ * of in RendererActivity, so Skylight stays foreground and its
+ * native menu bar keeps drawing in the bottom strip — the bar
+ * went blank behind the activity (seen 2026-11-26), because
+ * Android stops Skylight while another activity is on top.
  */
 public class PageOverlayView extends LinearLayout {
 
@@ -52,6 +61,17 @@ public class PageOverlayView extends LinearLayout {
 
     public PageOverlayView(Context context, String titleText, String url,
                            Runnable onClose) {
+        this(context, titleText, url, onClose, true);
+    }
+
+    /**
+     * @param withChrome true for tabs (title + Close bar); false
+     * for ntfy renders, which are chromeless — the photo or
+     * recipe fills the top 95.78% with no title bar, and Hatch
+     * on the menu bar is the way back (see OverlayService).
+     */
+    public PageOverlayView(Context context, String titleText, String url,
+                           Runnable onClose, boolean withChrome) {
         super(context);
         this.onClose = onClose;
         setOrientation(VERTICAL);
@@ -60,40 +80,46 @@ public class PageOverlayView extends LinearLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        if (withChrome) {
+            int pad = (int) (16 * getResources().getDisplayMetrics().density);
 
-        LinearLayout chrome = new LinearLayout(context);
-        chrome.setOrientation(HORIZONTAL);
-        chrome.setBackgroundColor(Color.WHITE);
-        chrome.setPadding(pad, pad, pad, pad);
+            LinearLayout chrome = new LinearLayout(context);
+            chrome.setOrientation(HORIZONTAL);
+            chrome.setBackgroundColor(Color.WHITE);
+            chrome.setPadding(pad, pad, pad, pad);
 
-        TextView title = new TextView(context);
-        title.setText(titleText);
-        titleView = title;
-        title.setTextSize(22f);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        title.setLayoutParams(titleParams);
-        chrome.addView(title);
+            TextView title = new TextView(context);
+            title.setText(titleText);
+            titleView = title;
+            title.setTextSize(22f);
+            title.setTypeface(Typeface.DEFAULT_BOLD);
+            LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            title.setLayoutParams(titleParams);
+            chrome.addView(title);
 
-        Button close = new Button(context);
-        close.setText("Close");
-        close.setTextSize(20f);
-        close.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (PageOverlayView.this.onClose != null) {
-                    PageOverlayView.this.onClose.run();
+            Button close = new Button(context);
+            close.setText("Close");
+            close.setTextSize(20f);
+            close.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (PageOverlayView.this.onClose != null) {
+                        PageOverlayView.this.onClose.run();
+                    }
                 }
-            }
-        });
-        chrome.addView(close);
+            });
+            chrome.addView(close);
 
-        // Chrome + WebView fill the page area (top 95.78% of
-        // the screen); the bottom strip added by setBarHeight()
-        // takes the remaining menu-bar height.
-        addView(chrome);
+            // Chrome + WebView fill the page area (top 95.78% of
+            // the screen); the bottom strip added by setBarHeight()
+            // takes the remaining menu-bar height.
+            addView(chrome);
+        } else {
+            // Chromeless: no title view; the WebView alone fills
+            // the page area.
+            titleView = null;
+        }
 
         webView = new WebView(context);
         LinearLayout.LayoutParams webParams = new LinearLayout.LayoutParams(
@@ -145,7 +171,7 @@ public class PageOverlayView extends LinearLayout {
     }
 
     public void setTitle(String titleText) {
-        if (titleText != null) {
+        if (titleText != null && titleView != null) {
             titleView.setText(titleText);
         }
     }
@@ -153,6 +179,38 @@ public class PageOverlayView extends LinearLayout {
     public void loadUrl(String url) {
         if (url != null && !url.isEmpty()) {
             webView.loadUrl(url);
+        }
+    }
+
+    public void loadHtml(String html) {
+        if (html != null && !html.isEmpty()) {
+            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+        }
+    }
+
+    public void loadFile(String path) {
+        String content = readFile(path);
+        if (content != null) {
+            loadHtml(content);
+        } else {
+            loadHtml("<html><body><p>Could not read the delivered file.</p></body></html>");
+        }
+    }
+
+    private String readFile(String path) {
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(
+                            new java.io.FileInputStream(new java.io.File(path)), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) {
+                sb.append(line).append("\n");
+            }
+            r.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
         }
     }
 

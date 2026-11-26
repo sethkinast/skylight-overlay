@@ -4,8 +4,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.IBinder;
@@ -43,6 +45,12 @@ import java.io.File;
  * the same overlay pattern, chromeless: no title/Close bar,
  * Hatch is the way back, and Skylight stays foreground so its
  * native menu bar keeps drawing in the bottom strip.
+ *
+ * When the screensaver Dream is active, the whole hatch hides:
+ * the service listens for ACTION_DREAMING_STARTED / STOPPED
+ * and sets the menu bar (and any open page/render) GONE until
+ * the Dream stops. The Dream is a full-screen photo show;
+ * our buttons floating over it look wrong.
  */
 public class OverlayService extends Service {
 
@@ -54,8 +62,80 @@ public class OverlayService extends Service {
     private PageOverlayView pageView;
     private PageOverlayView renderView;
     private NtfyListener ntfyListener;
+    private BroadcastReceiver dreamReceiver;
+    private boolean dreaming = false;
     private final android.os.Handler mainHandler =
             new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /**
+     * Hide the whole hatch (menu bar + any open page/render)
+     * while the screensaver Dream is active, and bring the
+     * menu bar back when it stops. The Dream is a full-screen
+     * photo show; our buttons floating over it look wrong, and
+     * a page left open would sit on top of the photos.
+     *
+     * Detection is the public dreaming broadcasts
+     * (Intent.ACTION_DREAMING_STARTED / ACTION_DREAMING_STOPPED).
+     * DreamManagerService sends them with
+     * FLAG_RECEIVER_REGISTERED_ONLY, so this must be a
+     * dynamically-registered receiver — a manifest receiver
+     * never sees them. The service is always running while
+     * the hatch is on, so dynamic registration is enough.
+     * On API 33+ the receiver must be registered EXPORTED,
+     * or the system broadcast is not delivered.
+     */
+    private void setDreaming(final boolean dreaming) {
+        Runnable work = new Runnable() {
+            @Override
+            public void run() {
+                OverlayService.this.dreaming = dreaming;
+                if (dreaming) {
+                    hidePage();
+                    hideRender();
+                    if (menuBarView != null) {
+                        menuBarView.setVisibility(android.view.View.GONE);
+                    }
+                } else {
+                    if (menuBarView != null) {
+                        menuBarView.setVisibility(android.view.View.VISIBLE);
+                    }
+                }
+            }
+        };
+        runOnMain(work);
+    }
+
+    private void registerDreamReceiver() {
+        if (dreamReceiver != null) return;
+        dreamReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                String action = intent.getAction();
+                if (Intent.ACTION_DREAMING_STARTED.equals(action)) {
+                    setDreaming(true);
+                } else if (Intent.ACTION_DREAMING_STOPPED.equals(action)) {
+                    setDreaming(false);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_DREAMING_STARTED);
+        filter.addAction(Intent.ACTION_DREAMING_STOPPED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(dreamReceiver, filter, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(dreamReceiver, filter);
+        }
+    }
+
+    private void unregisterDreamReceiver() {
+        if (dreamReceiver == null) return;
+        try {
+            unregisterReceiver(dreamReceiver);
+        } catch (Exception ignored) {
+        }
+        dreamReceiver = null;
+    }
 
     /**
      * Show a page as a true overlay (no activity switch).
@@ -230,6 +310,7 @@ public class OverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        registerDreamReceiver();
     }
 
     private void startNtfyListener() {
@@ -365,6 +446,7 @@ public class OverlayService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        unregisterDreamReceiver();
         if (pageView != null && windowManager != null) {
             try {
                 windowManager.removeView(pageView);

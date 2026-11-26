@@ -26,8 +26,8 @@ android {
         applicationId 'net.cogdev.skylightoverlay'
         minSdk 28
         targetSdk 33
-        versionCode 9
-        versionName '0.6.0'
+        versionCode 10
+        versionName '0.7.0'
     }
 
     signingConfigs {
